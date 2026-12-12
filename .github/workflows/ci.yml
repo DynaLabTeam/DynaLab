@@ -112,11 +112,19 @@ jobs:
       - name: Set up uv
         uses: astral-sh/setup-uv@v5
 
-      - name: Run M3 Stripe Idempotency, Credit Concurrency, Cache & Quota Gates (Tests #11-#14)
+      - name: Run M3 Stripe Idempotency, Credit Concurrency, Cache & Quota Gates (Tests #11-#14) + Public API / Rate Limits (Test #19)
         run: |
           uv run \
-            --with fastapi --with sqlalchemy --with httpx --with pydantic --with numpy --with pytest \
-            pytest -v tests/api/
+            --with fastapi --with sqlalchemy --with httpx --with python-multipart --with pydantic --with numpy \
+            --with scipy --with tables --with prody --with pytest \
+            pytest -v tests/api/test_control_plane.py tests/api/test_public_api_and_rate_limits.py
+
+      - name: Run DynaLab MCP server gate (Test #21)
+        run: |
+          uv run \
+            --with fastapi --with sqlalchemy --with httpx --with python-multipart --with pydantic --with numpy \
+            --with scipy --with tables --with prody --with pytest --with mcp \
+            pytest -v tests/mcp/
 
   m4-web-studio-playwright-e2e:
     runs-on: ubuntu-latest
@@ -215,3 +223,12 @@ jobs:
             --extra-index-url https://download.pytorch.org/whl/cpu \
             --with numpy --with scipy --with tables --with prody --with pydantic --with pytest --with torch \
             pytest -v -s tests/bg/test_rust_burn_bg_ubq.py
+
+      - name: Run upside-bg -> Control Plane Seeding Gate (Test #20)
+        env:
+          DYNALAB_BG_BACKEND: flex
+        run: |
+          uv run \
+            --with fastapi --with sqlalchemy --with httpx --with python-multipart --with pydantic --with numpy \
+            --with scipy --with tables --with prody --with pytest \
+            pytest -v -s tests/api/test_bg_control_plane.py

@@ -1,0 +1,13 @@
+[Unit]
+Description=Cloudflare Tunnel (dashboard-managed) -> 127.0.0.1:8787 for test.cbases.com
+After=network-online.target dynalab-test-site.service
+Requires=dynalab-test-site.service
+
+[Service]
+ExecStart=%h/.local/share/dynalab-test/cloudflared/bin/cloudflared tunnel --no-autoupdate run --token-file %h/.cloudflared/dynalab-test.token
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

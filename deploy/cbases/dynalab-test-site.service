@@ -1,0 +1,18 @@
+[Unit]
+Description=DynaLab test site (Studio + control plane) for test.cbases.com/upsidemd
+After=network-online.target
+
+[Service]
+WorkingDirectory=%h/projects/DynaLab
+EnvironmentFile=%h/.config/dynalab/test.env
+Environment=PYTHONUNBUFFERED=1
+ExecStart=%h/.local/share/dynalab-test/venv/bin/uvicorn deploy.cbases.site:app --host 127.0.0.1 --port 8787 --proxy-headers --forwarded-allow-ips 127.0.0.1 --no-server-header
+Restart=on-failure
+RestartSec=3
+# Bound blast radius of a public test box
+MemoryMax=6G
+TasksMax=256
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target
