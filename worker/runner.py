@@ -70,7 +70,7 @@ def _prepare_configs(spec: JobSpec, work_dir: Path) -> list[Path]:
     initial_npy: Optional[Path] = None
     chain_breaks_path: Optional[Path] = None
 
-    if spec.pdb_content is not None and spec.initial_structures is None:
+    if spec.pdb_content is not None:
         pdb_path = input_dir / "input.pdb"
         pdb_path.write_text(spec.pdb_content, encoding="utf-8")
         cmd = [
@@ -95,9 +95,13 @@ def _prepare_configs(spec: JobSpec, work_dir: Path) -> list[Path]:
             chain_breaks_path.write_text(
                 " ".join(str(x) for x in sorted(set(spec.chain_breaks))) + "\n", encoding="ascii"
             )
-        if spec.initial_structures is not None:
-            initial_npy = input_dir / "seed_0.npy"
-            np.save(initial_npy, np.asarray(spec.initial_structures[0], dtype=np.float32))
+
+    # Explicit seeds (e.g. upside-bg Boltzmann seeds) override the native structure for BOTH
+    # FASTA- and PDB-defined specs. Previously a PDB spec carrying initial_structures fell into
+    # the FASTA branch and crashed on `assert spec.fasta is not None` after credits were reserved.
+    if spec.initial_structures is not None:
+        initial_npy = input_dir / "seed_0.npy"
+        np.save(initial_npy, np.asarray(spec.initial_structures[0], dtype=np.float32))
 
     base_up = input_dir / "base.up"
     ff_dir = PARAM_DIR / spec.force_field
@@ -235,9 +239,12 @@ def run_chunked_job(
     slices_executed = 0
     slice_budget = max_slices_this_invocation or spec.checkpoint.max_slices
 
-    # Small tolerance so floating-point roundoff (e.g. 99.9 vs 100.0) doesn't spin an extra tiny slice
+    # Upside logs frames on whole step counts, so a run of `duration` ends up to one frame interval short
+    # (e.g. duration=5, frame_interval=1 -> last frame t=3.996). A continuation slice shorter than two frame
+    # intervals logs no new frame, so with a half-interval tolerance the loop spun until max_slices (200
+    # engine launches). Within one frame interval (+ step roundoff) of the target, nothing more can be logged.
     dt_round = 3.0 * spec.time_step
-    completion_eps = max(dt_round * 2.0, spec.frame_interval * 0.5)
+    completion_eps = spec.frame_interval + dt_round * 2.0
 
     try:
         while (
