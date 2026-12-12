@@ -9,27 +9,24 @@ import uuid
 from pathlib import Path
 from typing import Optional
 
-from fastapi import FastAPI, File, Header, HTTPException, Request, Response, UploadFile, status
+from fastapi import FastAPI, File, Header, HTTPException, Query, Request, Response, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field
 from sqlalchemy import select
+
+from api import services
+from api.auth import ALL_SCOPES, Principal, authenticate_bearer, create_key
+from api.bg_service import BGCapabilities, BGLaunchRequest, BGRunRequest, BGRunner, BGRunResponse
+from api.public import build_public_router
+from api.ratelimit import RateLimiter, install_rate_limiting
 
 from api.billing import StripeSignatureError, process_stripe_event, verify_stripe_webhook
 from api.byoc import BYOCTarget, build_byoc_bundle, create_upload_token, verify_upload_token
 from api.db import Database
 from api.dispatcher import GCPCloudBatchDispatcher, JobDispatcher
-from api.ledger import (
-    InsufficientCreditsError,
-    grant_credits,
-    refund_unused_credits,
-    reserve_credits,
-)
-from api.models import Job, SimulationCache, User
-from api.quotas import (
-    InputSanitizationError,
-    QuotaExceededError,
-    estimate_reserved_vcpu_min,
-    sanitize_and_validate_spec,
-)
+from api.ledger import grant_credits, refund_unused_credits
+from api.models import ApiKey, Job, SimulationCache, User
+from api.quotas import InputSanitizationError, QuotaExceededError, sanitize_and_validate_spec
 from api.schemas import (
     CreateUserRequest,
     JobResponse,
@@ -42,24 +39,18 @@ from worker.job_spec import JobSpec
 from worker.storage import ArtifactStore, build_artifact_store
 
 
-def _job_to_response(job: Job) -> JobResponse:
-    return JobResponse(
-        id=job.id,
-        user_id=job.user_id,
-        job_hash=job.job_hash,
-        name=job.name,
-        status=job.status,
-        execution_mode=job.execution_mode,
-        cache_hit=job.cache_hit,
-        reserved_vcpu_min=job.reserved_vcpu_min,
-        settled_vcpu_min=job.settled_vcpu_min,
-        batch_job_name=job.batch_job_name,
-        artifact_prefix=job.artifact_prefix,
-        replica_keys=json.loads(job.replica_keys_json or "[]"),
-        elapsed_sim_time=job.elapsed_sim_time,
-        target_duration=job.target_duration,
-        error_message=job.error_message,
-    )
+_job_to_response = services.job_to_response
+
+
+class CreateApiKeyRequest(BaseModel):
+    name: str = Field("default", min_length=1, max_length=64)
+    scopes: list[str] = Field(default_factory=lambda: list(ALL_SCOPES))
+
+
+def _require_user_header(x_user_id: Optional[str]) -> str:
+    if not x_user_id:
+        raise HTTPException(status_code=401, detail="Missing X-User-Id header")
+    return x_user_id
 
 
 def create_app(
@@ -69,6 +60,10 @@ def create_app(
     dispatcher: Optional[JobDispatcher] = None,
     stripe_webhook_secret: Optional[str] = None,
     internal_worker_token: str = "dev-worker-token",
+    bg_runner: Optional[BGRunner] = None,
+    rate_limiter: Optional[RateLimiter] = None,
+    enable_rate_limits: Optional[bool] = None,
+    public_mode: Optional[bool] = None,
 ) -> FastAPI:
     """Create a configured FastAPI Control Plane application."""
     db_url = database_url or os.environ.get("DATABASE_URL", "sqlite:///./dynalab_control.db")
@@ -108,6 +103,47 @@ def create_app(
     app.state.db = db
     app.state.store = artifact_store
     app.state.dispatcher = job_dispatcher
+
+    ctx = services.AppContext(
+        db=db,
+        store=artifact_store,
+        dispatcher=job_dispatcher,
+        store_uri=store_uri,
+        bg=bg_runner or BGRunner(db=db, store=artifact_store),
+    )
+    app.state.ctx = ctx
+    is_public = public_mode if public_mode is not None else os.environ.get("DYNALAB_PUBLIC_MODE") == "1"
+    signup_credits = int(os.environ.get("DYNALAB_SIGNUP_CREDITS", "120"))
+
+    # --- Rate limiting (on by default; DYNALAB_RATE_LIMITS=0 disables, e.g. for the load-style M3 tests)
+    rl_enabled = (
+        enable_rate_limits
+        if enable_rate_limits is not None
+        else os.environ.get("DYNALAB_RATE_LIMITS", "1") != "0"
+    )
+    if rl_enabled:
+        limiter = rate_limiter or RateLimiter()
+        app.state.rate_limiter = limiter
+
+        def _principal_for_limits(request: Request) -> tuple[Optional[str], Optional[str]]:
+            # Only API keys count as a rate-limit principal: X-User-Id is unauthenticated, so keying
+            # buckets on it would let anyone drain another user's budget. X-User-Id callers get IP limits.
+            p: Optional[Principal] = getattr(request.state, "principal", None)
+            if p is not None and p.key_id is not None:
+                return f"user:{p.user_id}", p.tier
+            return None, None
+
+        install_rate_limiting(app, limiter, _principal_for_limits)
+
+    # --- Bearer API-key authentication (registered last = outermost, so it runs before rate limiting)
+    @app.middleware("http")
+    async def _authenticate(request: Request, call_next):
+        request.state.principal = None
+        auth = request.headers.get("authorization")
+        if auth:
+            with db.session(write_lock=True) as session:
+                request.state.principal = authenticate_bearer(session, auth)
+        return await call_next(request)
 
     @app.get("/health")
     def health() -> dict[str, str]:
@@ -201,7 +237,12 @@ def create_app(
     @app.post("/v1/users", response_model=UserResponse, status_code=status.HTTP_201_CREATED)
     def create_user(req: CreateUserRequest) -> UserResponse:
         user_id = f"usr_{uuid.uuid4().hex[:12]}"
+        if is_public:
+            # Never let an anonymous caller pick its own tier or credit grant on a public deployment.
+            req = req.model_copy(update={"tier": "free", "initial_credits_vcpu_min": signup_credits})
         with db.session(write_lock=True) as session:
+            if session.execute(select(User).where(User.email == req.email)).scalar_one_or_none() is not None:
+                raise HTTPException(status_code=409, detail="A user with this email already exists")
             user = User(
                 id=user_id,
                 email=req.email,
@@ -248,148 +289,137 @@ def create_app(
         req: SubmitJobRequest,
         x_user_id: Optional[str] = Header(default=None, alias="X-User-Id"),
     ) -> JobResponse:
-        if not x_user_id:
-            raise HTTPException(status_code=401, detail="Missing X-User-Id header")
+        return services.submit_job(ctx, _require_user_header(x_user_id), req.spec, req.execution_mode)
 
-        spec = req.spec
-        job_id = uuid.uuid4().hex[:16]
-
-        with db.session(write_lock=True) as session:
-            user = session.get(User, x_user_id)
-            if user is None:
-                raise HTTPException(status_code=404, detail="User not found")
-
-            try:
-                n_res = sanitize_and_validate_spec(spec, user.tier)
-            except InputSanitizationError as exc:
-                raise HTTPException(status_code=422, detail=str(exc)) from exc
-            except QuotaExceededError as exc:
-                raise HTTPException(status_code=403, detail=str(exc)) from exc
-
-            job_hash = compute_job_hash(spec)
-
-            # 1) Content-addressed cache lookup (0 credits, 0 dispatch calls!)
-            if spec.use_cached_if_available:
-                cached = session.get(SimulationCache, job_hash)
-                if cached is not None:
-                    job = Job(
-                        id=job_id,
-                        user_id=user.id,
-                        job_hash=job_hash,
-                        name=spec.name,
-                        spec_json=spec.model_dump_json(),
-                        status="completed",
-                        execution_mode=req.execution_mode,
-                        cache_hit=True,
-                        reserved_vcpu_min=0,
-                        settled_vcpu_min=0,
-                        batch_job_name=None,
-                        artifact_prefix=cached.artifact_prefix,
-                        replica_keys_json=cached.replica_keys_json,
-                        elapsed_sim_time=cached.elapsed_sim_time,
-                        target_duration=spec.duration,
-                    )
-                    session.add(job)
-                    session.flush()
-                    return _job_to_response(job)
-
-            # 2) Non-cloud modes (WASM client / BYOC) incur 0 server credits & no Batch dispatch
-            if req.execution_mode in ("wasm_client", "byoc"):
-                prefix = f"jobs/{job_id}"
-                job = Job(
-                    id=job_id,
-                    user_id=user.id,
-                    job_hash=job_hash,
-                    name=spec.name,
-                    spec_json=spec.model_dump_json(),
-                    status="queued",
-                    execution_mode=req.execution_mode,
-                    cache_hit=False,
-                    reserved_vcpu_min=0,
-                    settled_vcpu_min=0,
-                    artifact_prefix=prefix,
-                    target_duration=spec.duration,
-                )
-                session.add(job)
-                session.flush()
-                return _job_to_response(job)
-
-            # 3) Cloud Batch: atomically reserve credits before touching storage or Batch API
-            reserved = estimate_reserved_vcpu_min(spec, n_res)
-            prefix = f"jobs/{job_id}"
-            spec_key = f"{prefix}/spec.json"
-
-            job = Job(
-                id=job_id,
-                user_id=user.id,
-                job_hash=job_hash,
-                name=spec.name,
-                spec_json=spec.model_dump_json(),
-                status="queued",
-                execution_mode="cloud_batch",
-                cache_hit=False,
-                reserved_vcpu_min=reserved,
-                settled_vcpu_min=0,
-                artifact_prefix=prefix,
-                target_duration=spec.duration,
-            )
-            session.add(job)
-            session.flush()
-
-            try:
-                reserve_credits(session, user_id=user.id, job_id=job_id, amount_vcpu_min=reserved)
-            except InsufficientCreditsError as exc:
-                raise HTTPException(status_code=402, detail=str(exc)) from exc
-
-            # Upload canonical spec.json to ArtifactStore & submit to GCP Cloud Batch
-            with tempfile.TemporaryDirectory() as td:
-                artifact_store.upload_json(json.loads(spec.model_dump_json()), spec_key, Path(td))
-
-            receipt = job_dispatcher.submit(
-                job_id=job_id,
-                spec=spec,
-                spec_uri=spec_key,
-                store_uri=store_uri,
-            )
-            job.batch_job_name = receipt.batch_job_name
-            session.flush()
-            return _job_to_response(job)
+    @app.get("/v1/jobs", response_model=list[JobResponse])
+    def list_jobs(
+        limit: int = Query(20, ge=1, le=100),
+        x_user_id: Optional[str] = Header(default=None, alias="X-User-Id"),
+    ) -> list[JobResponse]:
+        return services.list_jobs(ctx, _require_user_header(x_user_id), limit)
 
     @app.get("/v1/jobs/{job_id}", response_model=JobResponse)
     def get_job(job_id: str) -> JobResponse:
+        # NOTE: not owner-scoped (Studio share links rely on this); /public/v1 is owner-scoped.
         with db.session() as session:
             job = session.get(Job, job_id)
             if job is None:
                 raise HTTPException(status_code=404, detail="Job not found")
             return _job_to_response(job)
 
+    @app.get("/v1/jobs/{job_id}/ledger")
+    def get_job_ledger(
+        job_id: str,
+        x_user_id: Optional[str] = Header(default=None, alias="X-User-Id"),
+    ) -> list[dict]:
+        return services.job_ledger(ctx, _require_user_header(x_user_id), job_id)
+
     @app.post("/v1/jobs/{job_id}/cancel", response_model=JobResponse)
     def cancel_job(
         job_id: str,
         x_user_id: Optional[str] = Header(default=None, alias="X-User-Id"),
     ) -> JobResponse:
-        if not x_user_id:
-            raise HTTPException(status_code=401, detail="Missing X-User-Id header")
-        with db.session(write_lock=True) as session:
-            job = session.get(Job, job_id)
-            if job is None or job.user_id != x_user_id:
-                raise HTTPException(status_code=404, detail="Job not found")
-            if job.status in ("completed", "failed", "cancelled"):
-                return _job_to_response(job)
+        return services.cancel_job(ctx, _require_user_header(x_user_id), job_id)
 
-            if job.batch_job_name:
-                job_dispatcher.cancel(job.batch_job_name)
-            job.status = "cancelled"
-            refund_unused_credits(
-                session,
-                user_id=job.user_id,
-                job_id=job.id,
-                reserved_vcpu_min=job.reserved_vcpu_min,
-                settled_vcpu_min=job.settled_vcpu_min,
-                reason="cancelled",
-            )
-            session.flush()
-            return _job_to_response(job)
+    # --- upside-bg Boltzmann-generator seeding (M6 -> control plane)
+    @app.get("/v1/bg/capabilities", response_model=BGCapabilities)
+    def bg_capabilities() -> BGCapabilities:
+        return ctx.bg.capabilities()
+
+    @app.post("/v1/bg/runs", response_model=BGRunResponse, status_code=status.HTTP_202_ACCEPTED)
+    def create_bg_run(
+        req: BGRunRequest,
+        x_user_id: Optional[str] = Header(default=None, alias="X-User-Id"),
+    ) -> BGRunResponse:
+        return services.create_bg_run(ctx, _require_user_header(x_user_id), req)
+
+    @app.get("/v1/bg/runs", response_model=list[BGRunResponse])
+    def list_bg_runs(
+        limit: int = Query(20, ge=1, le=100),
+        x_user_id: Optional[str] = Header(default=None, alias="X-User-Id"),
+    ) -> list[BGRunResponse]:
+        return services.list_bg_runs(ctx, _require_user_header(x_user_id), limit)
+
+    @app.get("/v1/bg/runs/{run_id}", response_model=BGRunResponse)
+    def get_bg_run(
+        run_id: str,
+        x_user_id: Optional[str] = Header(default=None, alias="X-User-Id"),
+    ) -> BGRunResponse:
+        return services.get_bg_run(ctx, _require_user_header(x_user_id), run_id)
+
+    @app.post("/v1/bg/runs/{run_id}/launch", response_model=JobResponse, status_code=status.HTTP_201_CREATED)
+    def launch_bg_run(
+        run_id: str,
+        req: BGLaunchRequest,
+        x_user_id: Optional[str] = Header(default=None, alias="X-User-Id"),
+    ) -> JobResponse:
+        return services.launch_bg_run(ctx, _require_user_header(x_user_id), run_id, req)
+
+    # --- Public-API key management (Studio session = X-User-Id; plaintext key returned once)
+    @app.post("/v1/users/{user_id}/api-keys", status_code=status.HTTP_201_CREATED)
+    def create_api_key(
+        user_id: str,
+        req: CreateApiKeyRequest,
+        x_user_id: Optional[str] = Header(default=None, alias="X-User-Id"),
+    ) -> dict:
+        if _require_user_header(x_user_id) != user_id:
+            raise HTTPException(status_code=403, detail="Cannot create keys for another user")
+        with db.session(write_lock=True) as session:
+            if session.get(User, user_id) is None:
+                raise HTTPException(status_code=404, detail="User not found")
+            try:
+                key, raw = create_key(session, user_id, req.name, req.scopes)
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+            except OverflowError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+            return {
+                "id": key.id,
+                "name": key.name,
+                "prefix": key.prefix,
+                "scopes": key.scopes.split(","),
+                "api_key": raw,
+            }
+
+    @app.get("/v1/users/{user_id}/api-keys")
+    def list_api_keys(
+        user_id: str,
+        x_user_id: Optional[str] = Header(default=None, alias="X-User-Id"),
+    ) -> list[dict]:
+        if _require_user_header(x_user_id) != user_id:
+            raise HTTPException(status_code=403, detail="Cannot list another user's keys")
+        with db.session() as session:
+            rows = session.execute(select(ApiKey).where(ApiKey.user_id == user_id)).scalars().all()
+            return [
+                {
+                    "id": k.id,
+                    "name": k.name,
+                    "prefix": k.prefix,
+                    "scopes": k.scopes.split(","),
+                    "created_at": k.created_at.isoformat(),
+                    "last_used_at": k.last_used_at.isoformat() if k.last_used_at else None,
+                    "revoked": k.revoked_at is not None,
+                }
+                for k in rows
+            ]
+
+    @app.delete("/v1/users/{user_id}/api-keys/{key_id}", status_code=status.HTTP_204_NO_CONTENT)
+    def revoke_api_key(
+        user_id: str,
+        key_id: str,
+        x_user_id: Optional[str] = Header(default=None, alias="X-User-Id"),
+    ) -> Response:
+        from datetime import datetime, timezone
+
+        if _require_user_header(x_user_id) != user_id:
+            raise HTTPException(status_code=403, detail="Cannot revoke another user's keys")
+        with db.session(write_lock=True) as session:
+            key = session.get(ApiKey, key_id)
+            if key is None or key.user_id != user_id:
+                raise HTTPException(status_code=404, detail="API key not found")
+            if key.revoked_at is None:
+                key.revoked_at = datetime.now(timezone.utc)
+        return Response(status_code=204)
 
     @app.post("/v1/internal/jobs/{job_id}/report", response_model=JobResponse)
     def report_worker_progress(
@@ -547,6 +577,7 @@ def create_app(
         with db.session(write_lock=True) as session:
             return process_stripe_event(session, event)
 
+    app.include_router(build_public_router(ctx))
     return app
 
 

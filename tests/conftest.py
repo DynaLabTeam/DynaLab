@@ -16,6 +16,10 @@ PARAM_DIR = REPO_ROOT / "parameters"
 UBQ_PDB = REPO_ROOT / "tutorial" / "01.ProofofLife" / "pdb" / "1ubq.pdb"
 UPSIDE_BIN = OBJ_DIR / "upside"
 
+# The control-plane gates (M3/M5) hammer the API from one TestClient "IP" to exercise concurrency;
+# production rate limits are exercised explicitly in tests/api/test_public_api_and_rate_limits.py.
+os.environ.setdefault("DYNALAB_RATE_LIMITS", "0")
+
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 if str(PY_DIR) not in sys.path:

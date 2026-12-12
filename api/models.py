@@ -95,3 +95,44 @@ class Job(Base):
     )
 
     __table_args__ = (Index("ix_jobs_user_status", "user_id", "status"),)
+
+
+class BGRun(Base):
+    """An upside-bg (Coarse-Grained Boltzmann Generator) train -> sample -> reweight -> seed run."""
+
+    __tablename__ = "bg_runs"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[str] = mapped_column(String(64), ForeignKey("users.id"), nullable=False, index=True)
+    status: Mapped[str] = mapped_column(String(32), default="queued", nullable=False)  # queued|running|completed|failed
+    tier: Mapped[str] = mapped_column(String(16), nullable=False)  # tier2 | tier3
+    backend: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
+    request_json: Mapped[str] = mapped_column(Text, nullable=False)
+    metrics_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    seeds_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    histogram_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    output_key: Mapped[Optional[str]] = mapped_column(String(512), nullable=True)
+    error_message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    seeded_job_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+    __table_args__ = (Index("ix_bg_runs_user_status", "user_id", "status"),)
+
+
+class ApiKey(Base):
+    """Hashed public-API key. The plaintext key is shown exactly once, at creation."""
+
+    __tablename__ = "api_keys"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[str] = mapped_column(String(64), ForeignKey("users.id"), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(64), nullable=False)
+    prefix: Mapped[str] = mapped_column(String(32), nullable=False)
+    key_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    scopes: Mapped[str] = mapped_column(String(255), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    last_used_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    revoked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
