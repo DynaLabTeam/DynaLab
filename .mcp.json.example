@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "dynalab": {
+      "command": "uv",
+      "args": ["run", "--no-project", "--with", "mcp>=2.3", "--with", "httpx", "--directory", "/path/to/DynaLab", "python", "-m", "dynalab_mcp"],
+      "env": {
+        "DYNALAB_API_URL": "https://test.cbases.com/upsidemd/api",
+        "DYNALAB_API_KEY": "dlk_your_key_here"
+      }
+    }
+  }
+}
