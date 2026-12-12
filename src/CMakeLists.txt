@@ -1,7 +1,8 @@
-cmake_minimum_required(VERSION 3.5)
+cmake_minimum_required(VERSION 3.16)
 project(upside CXX C)
 
-option(DEBUG "Enable debug build" ON)
+option(DEBUG "Enable debug build" OFF)
+option(BUILD_TESTS "Build C++ engine unit tests" OFF)
 # option(USE_CUDA "Enable CUDA acceleration" ON)
 
 # Detect ARM architecture on any platform (Linux, macOS)

@@ -3,6 +3,8 @@
 
 // Author: John Jumper
 
+#include <cstdint>
+
 #if defined(__arm64__) || defined(__aarch64__)
 // ARM architectures (Mac M1/M2/M3 or Linux ARM64) - Use SSE2NEON
 #include <sse2neon.h>

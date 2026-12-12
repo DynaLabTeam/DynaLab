@@ -1,0 +1,39 @@
+name: DynaLab CI (Engine & Golden Physics Gate)
+
+on:
+  push:
+    branches: ["master", "merge-dynalab", "feat/**"]
+  pull_request:
+
+jobs:
+  m0-engine-and-physics:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake libhdf5-dev libeigen3-dev
+
+      - name: Build Upside engine, libupside.so, and C++ SIMD tests
+        run: |
+          mkdir -p obj
+          cd obj
+          cmake ../src -DDEBUG=OFF -DBUILD_TESTS=ON -DARCH=x86-64-v3
+          make -j"$(nproc)" upside upside_calculation test_float4_simd
+
+      - name: Run C++ Float4 SIMD exhaustive unit tests (Test #1)
+        run: ./obj/test_float4_simd
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Run M0 Golden Physics, Pulling, Perf, and upside_torch tests (Tests #2, #3, #5, #7, #10)
+        run: |
+          uv run \
+            --extra-index-url https://download.pytorch.org/whl/cpu \
+            --with numpy --with scipy --with tables --with prody --with pytest --with torch \
+            pytest -v tests/

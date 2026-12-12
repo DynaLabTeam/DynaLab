@@ -1,18 +1,20 @@
 # cmake_minimum_required(VERSION 2.8)
 # project(upside CXX C)
 
-set (CMAKE_MODULE_PATH "../cmake;${CMAKE_MODULE_PATH}")
-find_package(HDF5 REQUIRED COMPONENTS C)
+set (CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/../cmake;${CMAKE_MODULE_PATH}")
+if(NOT HDF5_INCLUDE_DIRS OR NOT HDF5_LIBRARIES)
+    find_package(HDF5 REQUIRED COMPONENTS C HL)
+endif()
 find_package(OpenMP QUIET)
 
-set(ARCH "native" CACHE STRING "architecture to use for -march flag to compiler")
+set(ARCH "x86-64-v3" CACHE STRING "architecture to use for -march flag to compiler")
 
 if(DEBUG)
     set (OPT "-Og -g -fno-omit-frame-pointer -march=${ARCH}")
     set(GPROF_FLAGS "-pg")
 else()
     set(GPROF_FLAGS "")
-    set (OPT "-O3 --fast-math -fno-omit-frame-pointer -march=${ARCH}")
+    set (OPT "-O3 -ffast-math -fno-omit-frame-pointer -march=${ARCH}")
 endif()
 
 set (OMP_FLAGS "${OpenMP_CXX_FLAGS}") # "-fsanitize=address") #
@@ -61,13 +63,18 @@ h5_support.cpp
 state_logger.cpp
 monte_carlo_sampler.cpp)
 
+if(NOT EIGEN3_INCLUDE_DIR)
+    find_package(Eigen3 REQUIRED)
+endif()
+include_directories(SYSTEM ${EIGEN3_INCLUDE_DIR})
+
 add_executable (upside ${ENGINE_SRC})
 
-INCLUDE_DIRECTORIES (${HDF5_INCLUDE_DIRS})
-target_link_libraries(upside stdc++ ${HDF5_LIBRARIES})
-
-find_package(Eigen3 REQUIRED)
-include_directories(SYSTEM ${EIGEN3_INCLUDE_DIR})
+include_directories (${HDF5_INCLUDE_DIRS})
+target_link_libraries(upside stdc++ m ${HDF5_LIBRARIES})
+if(OpenMP_CXX_FOUND)
+    target_link_libraries(upside OpenMP::OpenMP_CXX)
+endif()
 
 add_library(upside_calculation SHARED
 engine_c_library.cpp
@@ -77,7 +84,10 @@ set_target_properties(upside_calculation PROPERTIES
 COMPILE_FLAGS "-DPARAM_DERIV"
 OUTPUT_NAME "upside")
 
-target_link_libraries(upside_calculation stdc++ ${HDF5_LIBRARIES})
+target_link_libraries(upside_calculation stdc++ m ${HDF5_LIBRARIES})
+if(OpenMP_CXX_FOUND)
+    target_link_libraries(upside_calculation OpenMP::OpenMP_CXX)
+endif()
 
 add_executable(compute_rotamer_centers generate_from_rotamer.cpp compute_rotamer_centers.cpp h5_support.cpp)
 target_link_libraries(compute_rotamer_centers stdc++ m ${HDF5_LIBRARIES})
@@ -86,3 +96,9 @@ set_target_properties(compute_rotamer_centers PROPERTIES EXCLUDE_FROM_ALL 1)
 add_executable(compute_rotamer_pos generate_from_rotamer.cpp compute_rotamer_pos.cpp h5_support.cpp)
 target_link_libraries(compute_rotamer_pos stdc++ m ${HDF5_LIBRARIES})
 set_target_properties(compute_rotamer_pos PROPERTIES EXCLUDE_FROM_ALL 1)
+
+if(BUILD_TESTS)
+    add_executable(test_float4_simd ../tests/cpp/test_float4_simd.cpp)
+    target_include_directories(test_float4_simd PRIVATE ${CMAKE_SOURCE_DIR})
+    target_link_libraries(test_float4_simd stdc++ m)
+endif()

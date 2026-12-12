@@ -1,0 +1,11 @@
+.git
+obj
+.pytest_cache
+__pycache__
+*.pyc
+.vscode
+.devcontainer
+example
+tutorial
+start
+web

@@ -1,0 +1,24 @@
+[project]
+name = "dynalab"
+version = "0.1.0"
+description = "DynaLab web platform, worker, and coarse-grained Boltzmann generator bridge for Upside MD"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.24",
+    "scipy>=1.10",
+    "tables>=3.8",
+    "prody>=2.4",
+]
+
+[project.optional-dependencies]
+bg = [
+    "torch>=2.2",
+]
+test = [
+    "pytest>=8.0",
+    "torch>=2.2",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
