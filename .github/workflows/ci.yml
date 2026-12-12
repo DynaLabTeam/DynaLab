@@ -117,3 +117,34 @@ jobs:
           uv run \
             --with fastapi --with sqlalchemy --with httpx --with pydantic --with numpy --with pytest \
             pytest -v tests/api/
+
+  m4-web-studio-playwright-e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build WASM SIMD128 upside.wasm
+        run: |
+          mkdir -p wasm/dist
+          docker build --target artifacts --output type=local,dest=wasm/dist -f wasm/Containerfile .
+
+      - name: Set up Node.js and uv
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Install frontend dependencies and Playwright Chromium
+        run: |
+          cd web/studio && npm install && npm run build
+          cd "$GITHUB_WORKSPACE"
+          npm --prefix /tmp/pw install --no-save playwright@1.49.1
+          /tmp/pw/node_modules/.bin/playwright install --with-deps chromium
+
+      - name: Run M4 Browser WASM + 3D Viewer + Cloud Escalation Playwright E2E (Test #15)
+        run: |
+          cp tests/e2e/test_browser_wasm.mjs /tmp/pw/
+          USE_PODMAN_PLAYWRIGHT=0 NODE_PATH=/tmp/pw/node_modules ./tests/e2e/run_m4_e2e.sh

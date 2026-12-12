@@ -9,7 +9,8 @@ import uuid
 from pathlib import Path
 from typing import Optional
 
-from fastapi import FastAPI, Header, HTTPException, Request, status
+from fastapi import FastAPI, File, Header, HTTPException, Request, Response, UploadFile, status
+from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import select
 
 from api.billing import StripeSignatureError, process_stripe_event, verify_stripe_webhook
@@ -94,6 +95,13 @@ def create_app(
     worker_token = os.environ.get("INTERNAL_WORKER_TOKEN", internal_worker_token)
 
     app = FastAPI(title="DynaLab Control Plane API", version="0.1.0")
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
     app.state.db = db
     app.state.store = artifact_store
     app.state.dispatcher = job_dispatcher
@@ -105,6 +113,87 @@ def create_app(
     @app.get("/v1/schema/job-spec")
     def get_job_spec_schema() -> dict:
         return JobSpec.model_json_schema()
+
+    @app.get("/v1/demos/1ubq.pdb")
+    def get_demo_ubiquitin_pdb() -> Response:
+        ubq_path = Path(__file__).resolve().parent.parent / "tutorial" / "01.ProofofLife" / "pdb" / "1ubq.pdb"
+        if not ubq_path.exists():
+            raise HTTPException(status_code=404, detail="Demo 1ubq.pdb not found")
+        return Response(content=ubq_path.read_text(encoding="utf-8"), media_type="chemical/x-pdb")
+
+    @app.post("/v1/tools/compile-up")
+    def compile_up_for_wasm(spec: JobSpec) -> Response:
+        """Compile a validated JobSpec into a self-contained .up HDF5 binary for browser WASM."""
+        from worker.runner import _prepare_configs
+
+        try:
+            sanitize_and_validate_spec(spec, tier="pro")
+        except InputSanitizationError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except QuotaExceededError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+        with tempfile.TemporaryDirectory() as td:
+            rep_paths = _prepare_configs(spec, Path(td))
+            up_bytes = rep_paths[0].read_bytes()
+        return Response(
+            content=up_bytes,
+            media_type="application/octet-stream",
+            headers={
+                "Content-Disposition": f'attachment; filename="{spec.name}.up"',
+                "X-Job-Hash": compute_job_hash(spec),
+            },
+        )
+
+    @app.post("/v1/tools/extract-trajectory")
+    async def extract_trajectory_from_up(file: UploadFile = File(...)) -> dict:
+        """Extract stitched CA coordinates, energy/Rg series, and VMD .vtf from an Upside .up file."""
+        import subprocess
+        import sys
+        import numpy as np
+        from worker.checkpoint import stitch_trajectory
+
+        raw = await file.read()
+        if not raw or len(raw) > 100 * 1024 * 1024:
+            raise HTTPException(status_code=422, detail="Invalid or oversized .up file")
+
+        repo_root = Path(__file__).resolve().parent.parent
+        with tempfile.TemporaryDirectory() as td:
+            up_path = Path(td) / "traj.up"
+            vtf_path = Path(td) / "traj.vtf"
+            up_path.write_bytes(raw)
+
+            try:
+                traj = stitch_trajectory(up_path)
+            except Exception as exc:
+                raise HTTPException(status_code=422, detail=f"Failed to parse .up trajectory: {exc}") from exc
+
+            # Compute per-frame CA coordinates & radius of gyration (Angstroms)
+            ca_pos = traj.pos[:, 1::3, :]  # (T, n_res, 3)
+            com = ca_pos.mean(axis=1, keepdims=True)
+            rg = np.sqrt(np.mean(np.sum((ca_pos - com) ** 2, axis=2), axis=1))
+
+            # Generate VMD .vtf export via py/extract_vtf.py
+            vtf_text = ""
+            res = subprocess.run(
+                [sys.executable, str(repo_root / "py" / "extract_vtf.py"), str(up_path), str(vtf_path)],
+                capture_output=True,
+                text=True,
+            )
+            if res.returncode == 0 and vtf_path.exists():
+                vtf_text = vtf_path.read_text(encoding="utf-8")
+
+            return {
+                "n_frames": int(ca_pos.shape[0]),
+                "n_residues": int(ca_pos.shape[1]),
+                "n_slices": int(traj.n_slices),
+                "time": [round(float(x), 4) for x in traj.time],
+                "potential": [round(float(x), 4) for x in traj.potential],
+                "kinetic": [round(float(x), 4) for x in traj.kinetic],
+                "rg": [round(float(x), 3) for x in rg],
+                "ca_frames": np.round(ca_pos, 3).tolist(),
+                "vtf": vtf_text,
+            }
 
     @app.post("/v1/users", response_model=UserResponse, status_code=status.HTTP_201_CREATED)
     def create_user(req: CreateUserRequest) -> UserResponse:
