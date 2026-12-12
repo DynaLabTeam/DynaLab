@@ -154,8 +154,7 @@ jobs:
 
       - name: Run M4 Browser WASM + 3D Viewer + Cloud Escalation Playwright E2E (Test #15)
         run: |
-          cp tests/e2e/test_browser_wasm.mjs /tmp/pw/
-          USE_PODMAN_PLAYWRIGHT=0 NODE_PATH=/tmp/pw/node_modules ./tests/e2e/run_m4_e2e.sh
+          USE_PODMAN_PLAYWRIGHT=0 PLAYWRIGHT_DIR=/tmp/pw ./tests/e2e/run_m4_e2e.sh
 
   m5-byoc-roundtrip-and-atlas:
     runs-on: ubuntu-latest
