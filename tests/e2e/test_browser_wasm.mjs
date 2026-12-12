@@ -47,9 +47,9 @@ try {
   if (!isIsolated) {
     throw new Error("Expected window.crossOriginIsolated === true (check COOP/COEP headers)");
   }
-  const badgeText = await page.getByTestId("isolation-badge").textContent();
-  if (!badgeText || !badgeText.includes("COOP/COEP Isolated")) {
-    throw new Error(`Unexpected isolation badge: ${badgeText}`);
+  // The header shows a warning chip only when isolation is missing.
+  if ((await page.getByTestId("isolation-badge").count()) !== 0) {
+    throw new Error("Isolation warning chip is shown although the page is crossOriginIsolated");
   }
 
   // Wait for API online + initial user credits

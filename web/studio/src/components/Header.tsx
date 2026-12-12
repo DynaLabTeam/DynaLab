@@ -40,14 +40,19 @@ export const Header: React.FC<{ app: AppApi; route: Route; crumb: { project: str
         ))}
       </nav>
       <div className="topbar-meta">
-        <span className="m meta-item" data-testid="isolation-badge" title="Cross-origin isolation enables SharedArrayBuffer for WASM">
-          <span className={`meta-dot ${app.isolated ? "ok" : "warn"}`} aria-hidden="true" />
-          {app.isolated ? "COOP/COEP Isolated" : "Not isolated"}
-        </span>
-        <span className="m meta-item" data-testid="api-badge">
-          <span className={`meta-dot ${app.apiHealthy ? "ok" : app.apiHealthy === false ? "warn" : ""}`} aria-hidden="true" />
-          {app.apiHealthy == null ? "API …" : app.apiHealthy ? "API online" : "API offline"}
-        </span>
+        {/* Status chips appear only when something is wrong: healthy state stays quiet. */}
+        {!app.isolated && (
+          <span className="m meta-item" data-testid="isolation-badge" title="COOP/COEP headers missing: in-browser WASM runs are unavailable">
+            <span className="meta-dot warn" aria-hidden="true" />
+            Not isolated
+          </span>
+        )}
+        {app.apiHealthy === false && (
+          <span className="m meta-item" data-testid="api-badge">
+            <span className="meta-dot warn" aria-hidden="true" />
+            API offline
+          </span>
+        )}
         <a className="m meta-credits" href={href({ page: "billing" })} data-testid="credits-badge">
           {app.credits != null ? `${app.credits.toLocaleString("en-US")} vCPU·min left` : "— vCPU·min"}
         </a>

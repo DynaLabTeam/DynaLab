@@ -24,6 +24,10 @@ stop_group() {
 cleanup() {
   stop_group "$WEB_PID"
   stop_group "$API_PID"
+  for _ in $(seq 1 20); do  # wait (<=10 s) so the ports are really free when the script returns
+    curl -s -o /dev/null --max-time 1 http://127.0.0.1:8011/health || curl -s -o /dev/null --max-time 1 http://127.0.0.1:4173/ || break
+    sleep 0.5
+  done
   if [[ -z "${E2E_LOG_DIR:-}" ]]; then rm -rf "$WORK"; else rm -rf "$TMP_STORE" "$WORK"/control.db*; fi
 }
 trap cleanup EXIT

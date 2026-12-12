@@ -7,7 +7,7 @@
     "dev": "vite --host 127.0.0.1 --port 5173",
     "build": "tsc && vite build",
     "preview": "vite preview --host 127.0.0.1 --port 4173",
-    "build:cbases": "tsc && vite build --mode cbases"
+    "build:cbases": "tsc && vite build --mode cbases --outDir dist-cbases --emptyOutDir"
   },
   "dependencies": {
     "@fontsource/ibm-plex-mono": "^5.3.2",

@@ -25,7 +25,7 @@ from api.main import create_app
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PREFIX = os.environ.get("DYNALAB_SITE_PREFIX", "/upsidemd").rstrip("/")
-DIST = Path(os.environ.get("DYNALAB_STUDIO_DIST", REPO_ROOT / "web" / "studio" / "dist"))
+DIST = Path(os.environ.get("DYNALAB_STUDIO_DIST", REPO_ROOT / "web" / "studio" / "dist-cbases"))
 
 
 class SPAStaticFiles(StaticFiles):

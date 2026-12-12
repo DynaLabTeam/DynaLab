@@ -30,7 +30,7 @@ browser ──https──▶ Cloudflare (test.cbases.com) ──tunnel──▶ 
 ## Operate
 
 ```bash
-(cd web/studio && npm run build:cbases)                  # rebuild Studio for the /upsidemd base
+(cd web/studio && npm run build:cbases)                  # -> web/studio/dist-cbases (separate from dev/E2E dist/)
 cp deploy/cbases/*.service ~/.config/systemd/user/ && systemctl --user daemon-reload
 systemctl --user enable --now dynalab-test-site dynalab-test-tunnel
 systemctl --user status dynalab-test-site dynalab-test-tunnel
