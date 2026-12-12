@@ -31,3 +31,6 @@ source.sh
 .pytest_cache/
 __pycache__/
 *.db
+*.db-shm
+*.db-wal
+*.db-journal
