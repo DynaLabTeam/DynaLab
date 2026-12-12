@@ -27,15 +27,17 @@ self.onmessage = async (event: MessageEvent<{ type: "run"; payload: WasmRunPaylo
   const { upBytes, duration, frameInterval, temperature, seed, extraArgs = [] } = event.data.payload;
 
   try {
-    // Load compiled Emscripten ES6 module from static public/wasm/
-    const wasmModuleUrl = new URL("/wasm/upside.mjs", self.location.origin).href;
+    // Load compiled Emscripten ES6 module from static public/wasm/, honouring the app base path
+    // (import.meta.env.BASE_URL, e.g. "/" in dev or "/upsidemd/" when deployed under a prefix).
+    const wasmBase = new URL(`${import.meta.env.BASE_URL}wasm/`, self.location.origin);
+    const wasmModuleUrl = new URL("upside.mjs", wasmBase).href;
     const { default: createUpsideWasm } = await import(/* @vite-ignore */ wasmModuleUrl);
 
     const stdoutLines: string[] = [];
     const stderrLines: string[] = [];
 
     const mod = await createUpsideWasm({
-      locateFile: (file: string) => new URL(`/wasm/${file}`, self.location.origin).href,
+      locateFile: (file: string) => new URL(file, wasmBase).href,
       print: (line: string) => {
         const text = String(line);
         stdoutLines.push(text);

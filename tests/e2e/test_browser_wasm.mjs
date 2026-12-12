@@ -8,6 +8,10 @@
  *  4. Live telemetry chart & 3D backbone viewer render N > 1 frames with 0 console/page errors
  *  5. Download .up and VMD .vtf files cleanly
  *  6. 1-click "Escalate to Cloud" dispatches a job to the FastAPI control plane
+ *  7. Boltzmann seeding panel renders (capabilities -> form, or a graceful "unavailable" notice)
+ *
+ * Layout (Studio v2): the composer ("New run") holds the JobSpec inputs; "Run in browser" opens the
+ * Run view, whose outputs (.up / .vtf downloads) live in the "Run log" drawer.
  */
 
 import fs from "node:fs";
@@ -25,7 +29,11 @@ const context = await browser.newContext({ acceptDownloads: true });
 const page = await context.newPage();
 
 page.on("console", (msg) => {
-  if (msg.type() === "error") consoleErrors.push(msg.text());
+  if (msg.type() !== "error") return;
+  // A server without the upside-bg API answers 404/501 on capabilities; the UI handles that gracefully.
+  const url = msg.location()?.url || "";
+  if (/\/v1\/bg\/capabilities/.test(url) && /status of (404|501)/.test(msg.text())) return;
+  consoleErrors.push(msg.text());
 });
 page.on("pageerror", (err) => {
   pageErrors.push(String(err));
@@ -87,7 +95,9 @@ try {
   });
   if (!canvasNonEmpty) throw new Error("Protein canvas failed to initialize");
 
-  // 5) Verify .up and .vtf downloads
+  // 5) Verify .up and .vtf downloads (Outputs section of the Run log drawer)
+  await page.getByTestId("run-log-btn").click();
+  await page.getByTestId("run-log-drawer").waitFor({ state: "visible", timeout: 5_000 });
   const [upDownload] = await Promise.all([
     page.waitForEvent("download"),
     page.getByTestId("download-up-btn").click(),
@@ -108,6 +118,10 @@ try {
     throw new Error(`Downloaded .vtf missing expected VTF records (len=${vtfContent.length})`);
   }
 
+  // Close the drawer with Esc (scrim would otherwise intercept clicks on the title row)
+  await page.keyboard.press("Escape");
+  await page.getByTestId("run-log-drawer").waitFor({ state: "detached", timeout: 5_000 });
+
   // 6) Verify 1-click Escalate to Cloud
   await page.getByTestId("escalate-cloud-btn").click();
   await page.getByTestId("cloud-receipt").waitFor({ state: "visible", timeout: 10_000 });
@@ -116,7 +130,20 @@ try {
     throw new Error(`Unexpected Cloud Job receipt: ${receiptText}`);
   }
 
-  // 7) Verify zero browser console or uncaught page errors
+  // 7) Boltzmann seeding panel: available -> start button; otherwise a graceful notice (never a crash)
+  await page.goto(`${APP_URL.replace(/\/$/, "")}/#/new`, { waitUntil: "networkidle" });
+  await page.getByTestId("seeder-bg").check();
+  await page.getByTestId("bg-panel").waitFor({ state: "visible", timeout: 10_000 });
+  await page.waitForFunction(
+    () =>
+      document.querySelector('[data-testid="bg-start-btn"]') ||
+      document.querySelector('[data-testid="bg-unavailable"]') ||
+      document.querySelector('[data-testid="bg-rate-limit"]'),
+    { timeout: 10_000 }
+  );
+  const bgState = (await page.getByTestId("bg-start-btn").count()) > 0 ? "available" : "unavailable";
+
+  // 8) Verify zero browser console or uncaught page errors
   if (consoleErrors.length > 0 || pageErrors.length > 0) {
     throw new Error(
       `Browser errors detected!\nconsoleErrors=${JSON.stringify(consoleErrors)}\npageErrors=${JSON.stringify(pageErrors)}`
@@ -131,6 +158,7 @@ try {
       downloadedUpBytes: upSize,
       downloadedVtfBytes: vtfContent.length,
       cloudReceipt: receiptText.trim(),
+      bgSeeding: bgState,
       consoleErrors: 0,
       pageErrors: 0,
     })
