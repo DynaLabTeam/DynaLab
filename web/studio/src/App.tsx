@@ -48,6 +48,7 @@ export default function App() {
   const [frameRg, setFrameRg] = useState<number[]>([]);
   const [framePot, setFramePot] = useState<number[]>([]);
   const [cloudJob, setCloudJob] = useState<CloudJobReceipt | null>(null);
+  const [byocTarget, setByocTarget] = useState<"podman" | "slurm" | "colab">("podman");
   const [logs, setLogs] = useState<string[]>([]);
 
   const workerRef = useRef<Worker | null>(null);
@@ -297,6 +298,37 @@ export default function App() {
     }
   };
 
+  const handleExportByoc = async () => {
+    if (!userId) {
+      setStatusMsg("Control plane unavailable — cannot generate BYOC bundle.");
+      return;
+    }
+    const spec = buildJobSpec();
+    const jobRes = await fetch("/v1/jobs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-User-Id": userId },
+      body: JSON.stringify({ spec, execution_mode: "byoc" }),
+    });
+    if (!jobRes.ok) {
+      setStatusMsg(`BYOC job registration failed (${jobRes.status})`);
+      return;
+    }
+    const job = await jobRes.json();
+    const expRes = await fetch(`/v1/jobs/${job.id}/export-byoc?target=${byocTarget}`, {
+      method: "POST",
+      headers: { "X-User-Id": userId },
+    });
+    if (!expRes.ok) {
+      setStatusMsg(`BYOC export failed (${expRes.status})`);
+      return;
+    }
+    const bundle = await expRes.json();
+    triggerDownload(new Blob([bundle.script_content], { type: "text/plain" }), bundle.script_filename);
+    triggerDownload(new Blob([bundle.spec_json], { type: "application/json" }), "job_spec.json");
+    setStatusMsg(`Exported BYOC ${byocTarget.toUpperCase()} bundle (${bundle.script_filename})`);
+    appendLog(`Exported BYOC bundle: ${bundle.run_command}`);
+  };
+
   const triggerDownload = (blob: Blob, filename: string) => {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -501,6 +533,20 @@ export default function App() {
                 {cloudJob.cache_hit ? "Cache HIT (0 credits)" : `Reserved ${cloudJob.reserved_vcpu_min} vCPU-min`}
               </div>
             )}
+
+            <div className="export-row">
+              <select
+                value={byocTarget}
+                onChange={(e) => setByocTarget(e.target.value as "podman" | "slurm" | "colab")}
+              >
+                <option value="podman">BYOC: Podman / OCI</option>
+                <option value="slurm">BYOC: HPC SLURM</option>
+                <option value="colab">BYOC: Google Colab</option>
+              </select>
+              <button type="button" className="btn-secondary" data-testid="export-byoc-btn" onClick={handleExportByoc}>
+                Export BYOC Bundle
+              </button>
+            </div>
 
             <div className="export-row">
               <button

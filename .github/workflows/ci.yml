@@ -148,3 +148,31 @@ jobs:
         run: |
           cp tests/e2e/test_browser_wasm.mjs /tmp/pw/
           USE_PODMAN_PLAYWRIGHT=0 NODE_PATH=/tmp/pw/node_modules ./tests/e2e/run_m4_e2e.sh
+
+  m5-byoc-roundtrip-and-atlas:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake libhdf5-dev libeigen3-dev
+
+      - name: Build native Upside binary
+        run: |
+          mkdir -p obj && cd obj
+          cmake ../src -DDEBUG=OFF -DBUILD_TESTS=OFF -DARCH=x86-64-v3
+          make -j"$(nproc)" upside
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Run M5 BYOC Bundle Roundtrip and Precomputed Atlas Seeding Gate (Test #16)
+        run: |
+          uv run \
+            --with fastapi --with sqlalchemy --with httpx --with python-multipart \
+            --with numpy --with scipy --with tables --with prody --with pydantic --with pytest \
+            pytest -v tests/e2e/test_byoc_roundtrip.py

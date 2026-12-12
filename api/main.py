@@ -14,6 +14,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import select
 
 from api.billing import StripeSignatureError, process_stripe_event, verify_stripe_webhook
+from api.byoc import BYOCTarget, build_byoc_bundle, create_upload_token, verify_upload_token
 from api.db import Database
 from api.dispatcher import GCPCloudBatchDispatcher, JobDispatcher
 from api.ledger import (
@@ -93,6 +94,8 @@ def create_app(
         else os.environ.get("STRIPE_WEBHOOK_SECRET", "")
     )
     worker_token = os.environ.get("INTERNAL_WORKER_TOKEN", internal_worker_token)
+    byoc_image_uri = os.environ.get("DYNALAB_BYOC_IMAGE", "localhost/dynalab-engine:m5")
+    upload_signing_secret = os.environ.get("BYOC_UPLOAD_SECRET", f"byoc-{worker_token}")
 
     app = FastAPI(title="DynaLab Control Plane API", version="0.1.0")
     app.add_middleware(
@@ -446,6 +449,87 @@ def create_app(
                 if job.status == "queued":
                     job.status = "running"
 
+            session.flush()
+            return _job_to_response(job)
+
+    @app.post("/v1/jobs/{job_id}/export-byoc")
+    def export_byoc_bundle(
+        job_id: str,
+        target: BYOCTarget = "podman",
+        request: Request = None,  # type: ignore[assignment]
+        x_user_id: Optional[str] = Header(default=None, alias="X-User-Id"),
+    ) -> dict:
+        if not x_user_id:
+            raise HTTPException(status_code=401, detail="Missing X-User-Id header")
+        with db.session() as session:
+            job = session.get(Job, job_id)
+            if job is None or job.user_id != x_user_id:
+                raise HTTPException(status_code=404, detail="Job not found")
+            spec = JobSpec.model_validate_json(job.spec_json)
+            token = create_upload_token(job_id=job.id, secret=upload_signing_secret)
+            base_url = str(request.base_url).rstrip("/") if request is not None else ""
+            upload_url = f"{base_url}/v1/jobs/{job.id}/upload-byoc" if base_url else f"/v1/jobs/{job.id}/upload-byoc"
+            return build_byoc_bundle(
+                job_id=job.id,
+                job_hash=job.job_hash,
+                spec=spec,
+                target=target,
+                image_uri=byoc_image_uri,
+                upload_url=upload_url,
+                upload_token=token,
+            )
+
+    @app.post("/v1/jobs/{job_id}/upload-byoc", response_model=JobResponse)
+    async def upload_byoc_result(
+        job_id: str,
+        file: UploadFile = File(...),
+        replica_index: int = 0,
+        x_upload_token: Optional[str] = Header(default=None, alias="X-Upload-Token"),
+    ) -> JobResponse:
+        if not verify_upload_token(job_id, x_upload_token, upload_signing_secret):
+            raise HTTPException(status_code=403, detail="Invalid or expired BYOC upload token")
+
+        raw = await file.read()
+        if not raw or len(raw) > 250 * 1024 * 1024:
+            raise HTTPException(status_code=422, detail="Invalid or oversized .up artifact")
+
+        from worker.checkpoint import stitch_trajectory
+
+        with tempfile.TemporaryDirectory() as td:
+            local_up = Path(td) / f"replica_{replica_index}.up"
+            local_up.write_bytes(raw)
+            try:
+                traj = stitch_trajectory(local_up)
+            except Exception as exc:
+                raise HTTPException(status_code=422, detail=f"Uploaded .up failed HDF5 verification: {exc}") from exc
+
+            remote_key = f"jobs/{job_id}/replica_{replica_index}.up"
+            artifact_store.upload_file(local_up, remote_key)
+
+        with db.session(write_lock=True) as session:
+            job = session.get(Job, job_id)
+            if job is None:
+                raise HTTPException(status_code=404, detail="Job not found")
+            existing_keys = set(json.loads(job.replica_keys_json or "[]"))
+            existing_keys.add(remote_key)
+            job.replica_keys_json = json.dumps(sorted(existing_keys))
+            job.elapsed_sim_time = max(job.elapsed_sim_time, float(traj.time[-1]))
+            job.status = "completed"
+
+            # Promote verified BYOC trajectory into SimulationCache if eligible
+            spec_obj = JobSpec.model_validate_json(job.spec_json)
+            if len(existing_keys) >= spec_obj.n_replicas and session.get(SimulationCache, job.job_hash) is None:
+                session.add(
+                    SimulationCache(
+                        job_hash=job.job_hash,
+                        source_job_id=job.id,
+                        artifact_prefix=job.artifact_prefix,
+                        replica_keys_json=job.replica_keys_json,
+                        n_replicas=spec_obj.n_replicas,
+                        duration=job.target_duration,
+                        elapsed_sim_time=job.elapsed_sim_time,
+                    )
+                )
             session.flush()
             return _job_to_response(job)
 
