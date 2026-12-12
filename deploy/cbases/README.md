@@ -42,4 +42,4 @@ User services stop at logout unless lingering is enabled (`loginctl enable-linge
 
 ## Cloudflare dashboard
 
-Zero Trust → Networks → Tunnels → `dynalab-test` → Public Hostname: `test.cbases.com`, path empty, service `http://localhost:8787`.
+dash.cloudflare.com → **Networking → Tunnels** → `dynalab-test` → **Routes** → Add route → **Published application**: subdomain `test`, domain `cbases.com`, path empty, Service URL `http://localhost:8787`.
