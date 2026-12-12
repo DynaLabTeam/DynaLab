@@ -1,0 +1,27 @@
+# Lean OCI Containerfile for the DynaLab FastAPI Control Plane (Cloud Run)
+FROM docker.io/library/python:3.11-slim-bookworm
+
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONPATH="/app"
+
+WORKDIR /app
+
+RUN pip install --no-cache-dir \
+    fastapi \
+    uvicorn[standard] \
+    sqlalchemy \
+    psycopg[binary] \
+    pydantic \
+    numpy \
+    google-cloud-batch \
+    google-cloud-storage
+
+COPY api ./api
+COPY worker/job_spec.py ./worker/job_spec.py
+COPY worker/hashing.py ./worker/hashing.py
+COPY worker/storage.py ./worker/storage.py
+COPY worker/__init__.py ./worker/__init__.py
+COPY parameters ./parameters
+
+EXPOSE 8080
+CMD ["uvicorn", "api.main:app", "--host", "0.0.0.0", "--port", "8080"]

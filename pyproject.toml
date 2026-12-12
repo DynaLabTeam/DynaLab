@@ -12,12 +12,21 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+api = [
+    "fastapi>=0.111",
+    "uvicorn[standard]>=0.30",
+    "sqlalchemy>=2.0",
+    "httpx>=0.27",
+]
 bg = [
     "torch>=2.2",
 ]
 test = [
     "pytest>=8.0",
     "hypothesis>=6.100",
+    "fastapi>=0.111",
+    "sqlalchemy>=2.0",
+    "httpx>=0.27",
     "torch>=2.2",
 ]
 
