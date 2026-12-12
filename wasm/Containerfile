@@ -1,0 +1,95 @@
+# Reproducible Emscripten WASM SIMD128 build for Upside (GPLv2 engine)
+# Builds static HDF5 (C + HL + zlib), test_float4_simd, and upside.mjs + upside.wasm
+
+FROM docker.io/emscripten/emsdk:3.1.74 AS wasm-builder
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    curl \
+    ca-certificates \
+    libeigen3-dev \
+    ninja-build \
+    && rm -rf /var/lib/apt/lists/*
+
+# 1) Build static zlib for Emscripten
+WORKDIR /deps
+RUN curl -fsSL https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz | tar -xz && \
+    cd zlib-1.3.1 && \
+    CFLAGS="-O3 -msimd128" emconfigure ./configure --static --prefix=/opt/wasm-deps && \
+    emmake make -j"$(nproc)" libz.a && \
+    emmake make install
+
+# 2) Build static HDF5 1.14.6 (C + High-Level + zlib) for Emscripten
+# HDF5 1.14.6 uses pure compile-time type detection (no H5detect host tool needed)
+RUN curl -fsSL https://github.com/HDFGroup/hdf5/releases/download/hdf5_1.14.6/hdf5-1.14.6.tar.gz | tar -xz && \
+    cd hdf5-1.14.6 && \
+    emcmake cmake -S . -B build -G Ninja \
+      -DCMAKE_BUILD_TYPE=Release \
+      -DCMAKE_INSTALL_PREFIX=/opt/wasm-deps \
+      -DCMAKE_C_FLAGS="-O3 -msimd128 -DFE_INVALID=0 -Wno-incompatible-function-pointer-types" \
+      -DBUILD_SHARED_LIBS=OFF \
+      -DBUILD_STATIC_LIBS=ON \
+      -DBUILD_TESTING=OFF \
+      -DHDF5_BUILD_TOOLS=OFF \
+      -DHDF5_BUILD_EXAMPLES=OFF \
+      -DHDF5_BUILD_CPP_LIB=OFF \
+      -DHDF5_BUILD_FORTRAN=OFF \
+      -DHDF5_BUILD_HL_LIB=ON \
+      -DHDF5_ENABLE_Z_LIB_SUPPORT=ON \
+      -DZLIB_INCLUDE_DIR=/opt/wasm-deps/include \
+      -DZLIB_LIBRARY=/opt/wasm-deps/lib/libz.a \
+      -DHDF5_ENABLE_SZIP_SUPPORT=OFF \
+      -DHDF5_ENABLE_THREADSAFE=OFF \
+      -DH5_HAVE_PREAD=0 \
+      -DH5_HAVE_PWRITE=0 && \
+    cmake --build build -j"$(nproc)" && \
+    cmake --install build
+
+# 3) Compile Upside engine + C ABI + SIMD tests to WASM SIMD128
+WORKDIR /work
+COPY src ./src
+COPY tests/cpp ./tests/cpp
+
+RUN mkdir -p /out && \
+    em++ -std=c++11 -O3 -ffast-math -msimd128 -msse4.2 -fwasm-exceptions \
+      -Isrc tests/cpp/test_float4_simd.cpp -o /out/test_float4_simd.js && \
+    node /out/test_float4_simd.js
+
+RUN mkdir -p /work/build_wasm && \
+    SRCS="main.cpp environment.cpp hbond.cpp rotamer.cpp placement.cpp rama_map_pot.cpp \
+          coord_operator.cpp coord_basic.cpp coord_const.cpp coord_map.cpp spline.cpp \
+          spring.cpp tension.cpp sigmoid_energy.cpp deriv_engine.cpp sidechain_radial.cpp \
+          backbone_steric.cpp eig.cpp membrane_potential.cpp surface.cpp timing.cpp \
+          thermostat.cpp h5_support.cpp state_logger.cpp monte_carlo_sampler.cpp \
+          engine_c_library.cpp" && \
+    for f in $SRCS; do \
+      echo "Compiling $f..." && \
+      em++ -std=c++11 -O3 -ffast-math -msimd128 -msse4.2 -fwasm-exceptions \
+        -DR123_NO_SINCOS -Drestrict=__restrict__ -DNDEBUG -DPARAM_DERIV -DEIGEN_DONT_VECTORIZE \
+        -Wno-unused-function -Wno-unknown-pragmas \
+        -Isrc/include -I/usr/include/eigen3 -I/opt/wasm-deps/include \
+        -c "src/$f" -o "/work/build_wasm/${f%.cpp}.o" || exit 1; \
+    done && \
+    em++ -O3 -ffast-math -msimd128 -msse4.2 -fwasm-exceptions \
+      /work/build_wasm/*.o \
+      /opt/wasm-deps/lib/libhdf5_hl.a \
+      /opt/wasm-deps/lib/libhdf5.a \
+      /opt/wasm-deps/lib/libz.a \
+      -sMODULARIZE=1 \
+      -sEXPORT_ES6=1 \
+      -sENVIRONMENT=web,worker,node \
+      -sALLOW_MEMORY_GROWTH=1 \
+      -sINITIAL_MEMORY=67108864 \
+      -sSTACK_SIZE=4194304 \
+      -sFORCE_FILESYSTEM=1 \
+      -sINVOKE_RUN=0 \
+      -sEXIT_RUNTIME=0 \
+      -sEXPORTED_RUNTIME_METHODS="['FS','callMain','ccall','cwrap','HEAPF32','HEAP32','UTF8ToString','stringToUTF8','lengthBytesUTF8']" \
+      -sEXPORTED_FUNCTIONS="['_main','_upside_main','_construct_deriv_engine','_free_deriv_engine','_evaluate_energy','_evaluate_deriv','_get_sens','_malloc','_free']" \
+      -o /out/upside.mjs && \
+    ls -lh /out/upside.mjs /out/upside.wasm
+
+FROM scratch AS artifacts
+COPY --from=wasm-builder /out/upside.mjs /upside.mjs
+COPY --from=wasm-builder /out/upside.wasm /upside.wasm
+COPY --from=wasm-builder /out/test_float4_simd.js /test_float4_simd.js
+COPY --from=wasm-builder /out/test_float4_simd.wasm /test_float4_simd.wasm

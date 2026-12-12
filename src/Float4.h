@@ -8,8 +8,17 @@
 #if defined(__arm64__) || defined(__aarch64__)
 // ARM architectures (Mac M1/M2/M3 or Linux ARM64) - Use SSE2NEON
 #include <sse2neon.h>
+#elif defined(__EMSCRIPTEN__)
+// WebAssembly SIMD128 via Emscripten SSE1-SSE4.2 intrinsics translation
+#include <wasm_simd128.h>
+#include <xmmintrin.h>
+#include <emmintrin.h>
+#include <pmmintrin.h>
+#include <tmmintrin.h>
+#include <smmintrin.h>
+#include <nmmintrin.h>
 #else
-// x86_64 architectures - Use native SSE
+// x86_64 architectures - Use native SSE/AVX2
 #include <xmmintrin.h>
 #include <smmintrin.h>
 #include <immintrin.h>
@@ -46,7 +55,11 @@ alignas(16) static const uint32_t sign_mask[4] = {0x80000000u, 0x80000000u, 0x80
 
 
 inline int popcnt_nibble(int value) {
+#if defined(__EMSCRIPTEN__)
+    return __builtin_popcount((unsigned) value);
+#else
     return _mm_popcnt_u32((unsigned) value);
+#endif
 }
 
 
@@ -178,6 +191,19 @@ struct alignas(16) Float4
         template <int out_mask0, int out_mask1, int out_mask2, int out_mask3,
                   int sum_mask0, int sum_mask1, int sum_mask2, int sum_mask3>
         Float4 dp(const Float4& o) const {
+#if defined(__EMSCRIPTEN__)
+            const v128_t zero  = wasm_f32x4_const_splat(0.0f);
+            const v128_t sum_m = wasm_i32x4_const(
+                sum_mask0 ? -1 : 0, sum_mask1 ? -1 : 0,
+                sum_mask2 ? -1 : 0, sum_mask3 ? -1 : 0);
+            const v128_t out_m = wasm_i32x4_const(
+                out_mask0 ? -1 : 0, out_mask1 ? -1 : 0,
+                out_mask2 ? -1 : 0, out_mask3 ? -1 : 0);
+            v128_t prod = wasm_v128_bitselect(wasm_f32x4_mul(vec, o.vec), zero, sum_m);
+            v128_t s1   = wasm_f32x4_add(prod, wasm_i32x4_shuffle(prod, prod, 1, 0, 3, 2));
+            v128_t s2   = wasm_f32x4_add(s1,   wasm_i32x4_shuffle(s1,   s1,   2, 3, 0, 1));
+            return Float4(wasm_v128_bitselect(s2, zero, out_m));
+#else
             return Float4(_mm_dp_ps(vec,o.vec, 
                     (out_mask0<<0) | 
                     (out_mask1<<1) | 
@@ -187,6 +213,7 @@ struct alignas(16) Float4
                     (sum_mask1<<5) | 
                     (sum_mask2<<6) | 
                     (sum_mask3<<7)));
+#endif
         }
 
         Float4 operator+ (const Float4 &o) const {return Float4(_mm_add_ps  (vec, o.vec));}
@@ -314,6 +341,11 @@ struct alignas(16) Float4
             float y() const { return vgetq_lane_f32(vec, 1); }
             float z() const { return vgetq_lane_f32(vec, 2); }
             float w() const { return vgetq_lane_f32(vec, 3); }
+        #elif defined(__EMSCRIPTEN__)
+            float x() const { return wasm_f32x4_extract_lane(vec, 0); }
+            float y() const { return wasm_f32x4_extract_lane(vec, 1); }
+            float z() const { return wasm_f32x4_extract_lane(vec, 2); }
+            float w() const { return wasm_f32x4_extract_lane(vec, 3); }
         #else
             float x() const { float val; _MM_EXTRACT_FLOAT(val, vec, 0); return val; }
             float y() const { float val; _MM_EXTRACT_FLOAT(val, vec, 1); return val; }

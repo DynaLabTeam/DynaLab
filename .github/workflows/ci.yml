@@ -36,4 +36,42 @@ jobs:
           uv run \
             --extra-index-url https://download.pytorch.org/whl/cpu \
             --with numpy --with scipy --with tables --with prody --with pytest --with torch \
-            pytest -v tests/
+            pytest -v tests/bg tests/physics
+
+  m1-wasm-simd128-parity:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake libhdf5-dev libeigen3-dev
+
+      - name: Build native Upside & libupside.so (parity reference)
+        run: |
+          mkdir -p obj && cd obj
+          cmake ../src -DDEBUG=OFF -DBUILD_TESTS=OFF -DARCH=x86-64-v3
+          make -j"$(nproc)" upside upside_calculation
+
+      - name: Build WASM SIMD128 upside.wasm via Containerfile
+        run: |
+          mkdir -p wasm/dist
+          docker build --target artifacts --output type=local,dest=wasm/dist -f wasm/Containerfile .
+
+      - name: Set up Node.js and uv
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Run M1 WASM SIMD128 parity, deriv agreement, and perf gates (Tests #1-WASM, #2-WASM, #4, #10-WASM)
+        run: |
+          uv run \
+            --extra-index-url https://download.pytorch.org/whl/cpu \
+            --with numpy --with scipy --with tables --with prody --with pytest --with torch \
+            pytest -v -s tests/wasm/test_wasm_parity.py
