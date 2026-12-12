@@ -1,0 +1,22 @@
+[package]
+name = "upside-bg"
+version = "0.1.0"
+edition = "2021"
+description = "Coarse-Grained Boltzmann Generator for Upside MD built on Rust Burn 0.22 + WGPU (Tier 2 per-system -> Tier 3 transferable)"
+license = "MIT OR Apache-2.0"
+
+[features]
+default = ["flex", "wgpu"]
+flex = ["burn/flex"]
+wgpu = ["burn/wgpu"]
+
+[dependencies]
+burn = { version = "0.22.1", default-features = false, features = ["std", "autodiff", "optim"] }
+libloading = "0.8"
+rand = "0.8"
+rand_distr = "0.4"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+[dev-dependencies]
+approx = "0.5"
