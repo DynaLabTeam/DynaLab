@@ -84,7 +84,7 @@ class DynaLabAPI:
         return res.json() if res.content else None
 
 
-def _job_summary(job: dict) -> dict:
+def _job_summary(job: dict) -> dict[str, Any]:
     keep = (
         "id", "name", "status", "execution_mode", "cache_hit", "reserved_vcpu_min", "settled_vcpu_min",
         "elapsed_sim_time", "target_duration", "replica_keys", "error_message", "job_hash",
@@ -107,12 +107,12 @@ def build_server(api: Optional[DynaLabAPI] = None) -> MCPServer:
     mcp = MCPServer("dynalab", title="DynaLab (Upside MD)", instructions=INSTRUCTIONS, version="0.1.0")
 
     @mcp.tool(annotations=READ)
-    def dynalab_whoami() -> dict:
+    def dynalab_whoami() -> dict[str, Any]:
         """Show the API key's user, tier, scopes and remaining credits (vCPU-minutes)."""
         return client().call("GET", "/me")
 
     @mcp.tool(annotations=READ)
-    def dynalab_job_spec_schema() -> dict:
+    def dynalab_job_spec_schema() -> dict[str, Any]:
         """JSON Schema of the JobSpec accepted by dynalab_estimate / dynalab_submit_job.
 
         Key fields: fasta or pdb_content (protein), duration and frame_interval (Upside time units),
@@ -123,7 +123,7 @@ def build_server(api: Optional[DynaLabAPI] = None) -> MCPServer:
     @mcp.tool(annotations=READ)
     def dynalab_estimate(
         spec: dict, execution_mode: Literal["cloud_batch", "wasm_client", "byoc"] = "cloud_batch"
-    ) -> dict:
+    ) -> dict[str, Any]:
         """Validate a JobSpec and return residue count, cache hit, and the credits a cloud run would reserve.
 
         No side effects. Call this before dynalab_submit_job and show the cost to the user.
@@ -135,7 +135,7 @@ def build_server(api: Optional[DynaLabAPI] = None) -> MCPServer:
         spec: dict,
         max_vcpu_min: int,
         execution_mode: Literal["cloud_batch", "wasm_client", "byoc"] = "cloud_batch",
-    ) -> dict:
+    ) -> dict[str, Any]:
         """Submit a simulation. Refuses (without spending) if the estimated reservation exceeds max_vcpu_min.
 
         cloud_batch runs on DynaLab's cloud and reserves credits; wasm_client and byoc reserve none.
@@ -156,7 +156,7 @@ def build_server(api: Optional[DynaLabAPI] = None) -> MCPServer:
         return [_job_summary(j) for j in client().call("GET", "/jobs", params={"limit": max(1, min(limit, 100))})]
 
     @mcp.tool(annotations=READ)
-    def dynalab_get_job(job_id: str) -> dict:
+    def dynalab_get_job(job_id: str) -> dict[str, Any]:
         """Status, progress (elapsed / target simulation time), credits and artifacts of one job."""
         return _job_summary(client().call("GET", f"/jobs/{job_id}"))
 
@@ -166,12 +166,12 @@ def build_server(api: Optional[DynaLabAPI] = None) -> MCPServer:
         return client().call("GET", f"/jobs/{job_id}/ledger")
 
     @mcp.tool(annotations=MUTATE)
-    def dynalab_cancel_job(job_id: str) -> dict:
+    def dynalab_cancel_job(job_id: str) -> dict[str, Any]:
         """Cancel a queued or running job and refund its unused credits. No-op on finished jobs."""
         return _job_summary(client().call("POST", f"/jobs/{job_id}/cancel"))
 
     @mcp.tool(annotations=READ)
-    def dynalab_bg_capabilities() -> dict:
+    def dynalab_bg_capabilities() -> dict[str, Any]:
         """Whether this server can run upside-bg Boltzmann-generator seeding, and on which backends."""
         return client().call("GET", "/bg/capabilities")
 
@@ -184,7 +184,7 @@ def build_server(api: Optional[DynaLabAPI] = None) -> MCPServer:
         n_samples: int = 512,
         epochs: Optional[int] = None,
         target_temperature: Optional[float] = None,
-    ) -> dict:
+    ) -> dict[str, Any]:
         """Train an upside-bg Boltzmann generator and draw reweighted seed structures for `spec`.
 
         tier2: trains on source_job_id (a completed job of the same protein) and proposes one seed per
@@ -203,7 +203,7 @@ def build_server(api: Optional[DynaLabAPI] = None) -> MCPServer:
         return client().call("POST", "/bg/runs", json=body)
 
     @mcp.tool(annotations=READ)
-    def dynalab_get_bg_run(run_id: str, wait_seconds: int = 0) -> dict:
+    def dynalab_get_bg_run(run_id: str, wait_seconds: int = 0) -> dict[str, Any]:
         """Status and results of a Boltzmann run: NLL, effective sample size (ESS), raw vs reweighted mean
         energy, and per-replica seeds. wait_seconds (<=120) polls every 5 s until it finishes."""
         deadline = time.monotonic() + max(0, min(wait_seconds, 120))
@@ -222,7 +222,7 @@ def build_server(api: Optional[DynaLabAPI] = None) -> MCPServer:
         duration: Optional[float] = None,
         frame_interval: Optional[float] = None,
         replica_interval: Optional[float] = None,
-    ) -> dict:
+    ) -> dict[str, Any]:
         """Start a T-REMD job whose replicas start from a completed Boltzmann run's seeds.
 
         The server refuses (HTTP 402, nothing reserved) if the cloud reservation would exceed max_vcpu_min.
@@ -240,7 +240,7 @@ def build_server(api: Optional[DynaLabAPI] = None) -> MCPServer:
         return _job_summary(job)
 
     @mcp.resource("dynalab://schema/job-spec", name="JobSpec schema", mime_type="application/json")
-    def job_spec_schema_resource() -> dict:
+    def job_spec_schema_resource() -> dict[str, Any]:
         return client().call("GET", "/schema/job-spec")
 
     return mcp
@@ -252,6 +252,10 @@ def main(argv: Optional[list[str]] = None) -> None:
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8765)
     args = ap.parse_args(argv)
+    # httpx logs every request at INFO; on stdio that floods the client's stderr pane.
+    import logging
+
+    logging.getLogger("httpx").setLevel(logging.WARNING)
     server = build_server()
     if args.transport == "stdio":
         server.run("stdio")
