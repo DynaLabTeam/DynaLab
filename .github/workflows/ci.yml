@@ -75,3 +75,30 @@ jobs:
             --extra-index-url https://download.pytorch.org/whl/cpu \
             --with numpy --with scipy --with tables --with prody --with pytest --with torch \
             pytest -v -s tests/wasm/test_wasm_parity.py
+
+  m2-worker-hashing-and-checkpointing:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake libhdf5-dev libeigen3-dev
+
+      - name: Build native Upside binary
+        run: |
+          mkdir -p obj && cd obj
+          cmake ../src -DDEBUG=OFF -DBUILD_TESTS=OFF -DARCH=x86-64-v3
+          make -j"$(nproc)" upside
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Run M2 Hashing, Checkpoint Continuity, and SIGTERM Spot Recovery Gates (Tests #6, #8, #9)
+        run: |
+          uv run \
+            --with numpy --with scipy --with tables --with prody --with pydantic --with hypothesis --with pytest \
+            pytest -v -s tests/worker/

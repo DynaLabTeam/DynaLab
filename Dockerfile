@@ -42,7 +42,8 @@ RUN pip install --no-cache-dir --upgrade pip && \
       scipy \
       tables \
       prody \
-      h5py
+      h5py \
+      pydantic
 
 
 FROM docker.io/library/python:3.11-slim-bookworm AS runtime
@@ -68,6 +69,7 @@ COPY --from=engine-builder /build/obj/test_float4_simd ./obj/test_float4_simd
 COPY parameters ./parameters
 COPY py ./py
 COPY bg ./bg
+COPY worker ./worker
 COPY LICENSE ./LICENSE
 
 CMD ["/opt/dynalab/obj/upside", "--version"]

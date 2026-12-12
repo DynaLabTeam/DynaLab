@@ -8,6 +8,7 @@ dependencies = [
     "scipy>=1.10",
     "tables>=3.8",
     "prody>=2.4",
+    "pydantic>=2.5",
 ]
 
 [project.optional-dependencies]
@@ -16,6 +17,7 @@ bg = [
 ]
 test = [
     "pytest>=8.0",
+    "hypothesis>=6.100",
     "torch>=2.2",
 ]
 
